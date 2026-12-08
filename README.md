@@ -175,76 +175,28 @@ java -javaagent:${SW_AGENT_PATH} \
 
 健康检查：`curl http://127.0.0.1:18090/actuator/health`（经 Nacos 注册后网关据此探活）。
 
-### 3.4 种子数据与首次登录
+**全系统启动顺序（自底向上）**——user-center 是身份域，必须在「网关」之后、「前端」之前：
 
-启动即幂等写入种子（`SeedRunner`，重复启动不重复造）：
+```
+1. MySQL :13306（开发库，deploy/dev-mysql.sh）+ Redis :6379
+2. DubheHub 网关 :19080（docker compose）+ 控制面 :18081
+3. user-center :18090   ← 本系统（AS / 管理面）
+4. YiBot :8000 · HolaRAG :8080 · mcp-servers :8090（业务侧，依赖本系统的令牌）
+5. Chatte :5173 · Station :5174（前端，依赖本系统的授权端点）
+```
 
-| 种子 | 内容 |
-| --- | --- |
-| 角色 `kb_admin` | user 全集 + `kb:*:write`（知识库管理员） |
-| 角色 `admin`（内置） | `admin:user:read/write`、`admin:role:write`、`admin:scope:write`、`admin:client:write`、`admin:audit:read` |
-| 客户端 `chatte` / `station` | `redirect_uri` 精确白名单 + 强制 PKCE（新 RP 须在管理台登记后才可发起登录） |
-| 用户 `admin` | bcrypt(cost 12) 明文 `admin` + 角色 admin + **`must_change_pwd=1`** |
+> 网关的 JWKS 地址指向本系统；本系统重启后 **kid 不变**（固定密钥库），
+> 网关 300s 的 JWKS 缓存不会因此失效——旧令牌照常验签。
 
-**首次登录**：浏览器开 Station 门户（经网关 `R29 /portal/*`）→ `admin/admin` 登录 →
-被 `MustChangePasswordFilter` 拦截强制改密 → 改完即以管理员身份进入管理台。
+**本地开发库**：独立 MySQL 实例（:13306），数据目录落在 `~/.local/uc-mysql`
+（**不要放 /tmp**——macOS 会清理 3 天未访问的 /tmp）：
 
-### 3.5 管理端点（经网关 `R30 /admin/**`，`@PreAuthorize` + 管理审计）
+```bash
+sh deploy/dev-mysql.sh init && sh deploy/dev-mysql.sh accounts   # 首次
+sh deploy/dev-mysql.sh start                                     # 起实例
+```
 
-| 端点 | 能力 |
-| --- | --- |
-| `GET /admin/user/page` · `GET /admin/user/{id}` | 用户查询 |
-| `POST /admin/user/{id}/disable` / `enable` / `revoke` | 封号（令牌全吊销+强制下线）/ 解封 / 单令牌吊销 |
-| `GET /admin/role` · `GET /admin/role/{id}` · `POST /admin/role` · `PUT /admin/role/{id}` · `PUT /admin/role/{id}/scopes` | 角色 CRUD 与 scope 模板绑定 |
-| `GET /admin/scope` · `POST /admin/scope` · `PUT /admin/scope/{id}` | scope 词表管理 |
-| `GET /admin/client/page` · `GET /admin/client/{clientId}` · `POST /admin/client` · `PUT /admin/client/{clientId}` | RP 客户端登记（redirect 白名单 / PKCE） |
-| `GET /admin/audit/page` | 管理审计查询（含高风险标记） |
-| `POST /admin/password/change` | 管理员改密 |
-
-管理写操作（封号 / 角色 / 客户端 / scope 等）**强制审计落库，审计失败即整单失败**。
-
-### 3.6 应用如何接入（两类接入方）
-
-**① 前端 RP（如 Chatte / Station）——授权码 + PKCE**：
-
-1. 管理台登记客户端（`client_id`、`redirect_uri` 精确白名单，强制 PKCE）；
-2. 登录：生成 `code_verifier` + `S256 challenge` → 跳
-   `GET /oauth/authorize?client_id&redirect_uri&code_challenge&code_challenge_method=S256&state`；
-3. 回调拿 `code` → `POST /oauth/token`（`grant_type=authorization_code` + `code_verifier`）；
-4. 携 `Bearer {access}` 访问业务；401 时用 `refresh_token` 轮换（一次一用）；
-5. 登出走 `GET /oauth/logout`（RP-initiated，`id_token` 的 `sid` 销毁 AS 会话）。
-
-**② 验签方（网关 / YiBot）——只消费公钥，不接入协议**：
-
-- 网关 `jwt-auth`：拉取 `GET /.well-known/jwks.json`（双 `kid` 并存，轮换零停机）离线验签；
-- YiBot 复核层：读共享 Redis `auth:deny:{jti}`（本服务吊销时写入，TTL=令牌剩余寿命）；
-- **任何验签方都不持有私钥，吊销不依赖回源**。
-
-### 3.7 联调与切换
-
-- 端到端联调（网关 × user-center 全链路）：`deploy/e2e_gateway_usercenter.sh`；
-- 剥离切换 runbook（先加后删、任一时刻登录与业务不同时不可用、逐步回滚项）：
-  [`deploy/cutover.md`](deploy/cutover.md)；
-- 网关路由注册实测（R27-R30 定义）：DubheHub 仓 `deploy/register_prod_routes.sh`。
-
----
-
-## 4. 协议端点
-
-| 端点 | 说明 |
-| --- | --- |
-| `GET /oauth/authorize` | 授权码入口（强制 PKCE S256） |
-| `POST /oauth/token` | 码换令牌 / 刷新令牌轮换 |
-| `POST /oauth/revoke` | 令牌吊销（RFC 7009） |
-| `GET /oauth/logout` | RP-initiated 全局登出 |
-| `GET /oauth/userinfo` | 用户信息 |
-| `GET /.well-known/openid-configuration` | OIDC 发现文档 |
-| `GET /.well-known/jwks.json` | 公钥集（双 `kid` 并存） |
-
-> 协议端点返回**标准格式**（不套业务响应包装）；`/admin/**` 管理接口沿用
-> `{code, msg, data, trace_id}` 业务包装。
-
-### 3.3 固定签名密钥库（RS256）
+### 3.4 固定签名密钥库（RS256）
 
 签名私钥由本仓 `SigningKeyManager` 持有（**不是** Spring Boot 的 `jwks.key-pair`——
 自定义 `JWKSource` 优先，application.yml 中已注明其配置不生效）。
@@ -282,6 +234,152 @@ export USER_CENTER_KEY_PASSWORD=<密钥口令>
 ② 改 `USER_CENTER_KEY_ALIAS` 指向新别名并重启 → 新钥签发、旧别名自动作为历史公钥发布；
 ③ 待旧令牌全部过期后移除旧别名。
 
+### 3.5 种子数据与首次登录
+
+启动即幂等写入种子（`SeedRunner`，重复启动不重复造）：
+
+| 种子 | 内容 |
+| --- | --- |
+| 角色 `kb_admin` | user 全集 + `kb:*:write`（知识库管理员） |
+| 角色 `admin`（内置） | `admin:user:read/write`、`admin:role:write`、`admin:scope:write`、`admin:client:write`、`admin:audit:read` |
+| 客户端 `chatte` / `station` | `redirect_uri` 精确白名单 + 强制 PKCE（新 RP 须在管理台登记后才可发起登录） |
+| 用户 `admin` | bcrypt(cost 12) 明文 `admin` + 角色 admin + **`must_change_pwd=1`** |
+
+**首次登录**：浏览器开 Station 门户（经网关 `R29 /portal/*`）→ `admin/admin` 登录 →
+被 `MustChangePasswordFilter` 拦截强制改密 → 改完即以管理员身份进入管理台。
+
+### 3.6 管理端点（经网关 `R30 /admin/**`，`@PreAuthorize` + 管理审计）
+
+| 端点 | 能力 |
+| --- | --- |
+| `GET /admin/user/page` · `GET /admin/user/{id}` | 用户查询 |
+| `POST /admin/user/{id}/disable` / `enable` / `revoke` | 封号（令牌全吊销+强制下线）/ 解封 / 单令牌吊销 |
+| `GET /admin/role` · `GET /admin/role/{id}` · `POST /admin/role` · `PUT /admin/role/{id}` · `PUT /admin/role/{id}/scopes` | 角色 CRUD 与 scope 模板绑定 |
+| `GET /admin/scope` · `POST /admin/scope` · `PUT /admin/scope/{id}` | scope 词表管理 |
+| `GET /admin/client/page` · `GET /admin/client/{clientId}` · `POST /admin/client` · `PUT /admin/client/{clientId}` | RP 客户端登记（redirect 白名单 / PKCE） |
+| `GET /admin/audit/page` | 管理审计查询（含高风险标记） |
+| `POST /admin/password/change` | 管理员改密 |
+
+管理写操作（封号 / 角色 / 客户端 / scope 等）**强制审计落库，审计失败即整单失败**。
+
+### 3.7 应用如何接入（两类接入方）
+
+**① 前端 RP（如 Chatte / Station）——授权码 + PKCE**：
+
+1. 管理台登记客户端（`client_id`、`redirect_uri` 精确白名单，强制 PKCE）；
+2. 登录：生成 `code_verifier` + `S256 challenge` → 跳
+   `GET /oauth/authorize?client_id&redirect_uri&code_challenge&code_challenge_method=S256&state`；
+3. 回调拿 `code` → `POST /oauth/token`（`grant_type=authorization_code` + `code_verifier`）；
+4. 携 `Bearer {access}` 访问业务；401 时用 `refresh_token` 轮换（一次一用）；
+5. 登出走 `GET /oauth/logout`（RP-initiated，`id_token` 的 `sid` 销毁 AS 会话）。
+
+**② 验签方（网关 / YiBot）——只消费公钥，不接入协议**：
+
+- 网关 `jwt-auth`：拉取 `GET /.well-known/jwks.json`（双 `kid` 并存，轮换零停机）离线验签；
+- YiBot 复核层：读共享 Redis `auth:deny:{jti}`（本服务吊销时写入，TTL=令牌剩余寿命）；
+- **任何验签方都不持有私钥，吊销不依赖回源**。
+
+### 3.8 联调与切换
+
+- 端到端联调（网关 × user-center 全链路）：`deploy/e2e_gateway_usercenter.sh`；
+- 剥离切换 runbook（先加后删、任一时刻登录与业务不同时不可用、逐步回滚项）：
+  [`deploy/cutover.md`](deploy/cutover.md)；
+- 网关路由注册实测（R27-R30 定义）：DubheHub 仓 `deploy/register_prod_routes.sh`。
+
+### 3.9 登录账号与平台管理员
+
+| 账号 | 口令 | 说明 |
+|---|---|---|
+| `admin` | `admin` | **平台管理员**（种子内置，绑定 `admin` 角色 + 全部 admin scope）；**首登强制改密**（`must_change_pwd=1`），登录后直接被引导到改密页 |
+| 11 位手机号 | 自设 | 普通用户；**未注册的手机号登录即建户**（登录即注册） |
+
+账号口径：
+
+- **手机号**：自助注册（登录即注册）；
+- **系统账号**（如 `admin`）：**已登记**才可登录——未登记的非手机号账号返回 `40106 账号格式非法`
+  （不建垃圾账号）；
+- 首登强制改密由**服务端**兜底（`/admin/**` 写操作返回 `40302`），访问令牌另带
+  `must_change_pwd` 声明，前端据此**主动**跳改密页。
+
+访问令牌携带的声明（前端据此分流与展示）：
+
+| 声明 | 用途 |
+|---|---|
+| `uid` / `mobile` / `role` | 身份与角色 |
+| `name` | 展示「当前登录人」（管理台顶栏） |
+| `must_change_pwd` | 首登强制改密分流 |
+| `scopes` | 用户 RBAC 计算出的授权范围 |
+
+**测试库与联调库隔离**（design D30）：外部模式下测试一律落在**独立 schema**
+（默认 `<联调库>_test`，可用 `TEST_MYSQL_SCHEMA` 覆盖），由管理账号自动建库并授权。
+此前测试直接跑在联调库 `user` 上——Flyway 迁移 + 幂等种子会重写
+`sys_client.client_secret`、冲掉验收账号的角色绑定，表现为「昨天还能用的联调环境，
+今天令牌兑换报 `invalid_client`」。联调库不再被测试触碰。
+---
+
+## 4. 协议端点
+
+| 端点 | 说明 |
+| --- | --- |
+| `GET /oauth/authorize` | 授权码入口（强制 PKCE S256） |
+| `POST /oauth/token` | 码换令牌 / 刷新令牌轮换 |
+| `POST /oauth/revoke` | 令牌吊销（RFC 7009） |
+| `GET /oauth/logout` | RP-initiated 全局登出 |
+| `GET /oauth/userinfo` | 用户信息 |
+| `GET /.well-known/openid-configuration` | OIDC 发现文档 |
+| `GET /.well-known/jwks.json` | 公钥集（双 `kid` 并存） |
+
+> 协议端点返回**标准格式**（不套业务响应包装）；`/admin/**` 管理接口沿用
+> `{code, msg, data, trace_id}` 业务包装。
+
+### 4.1 对外契约一览（谁调、怎么鉴权、返回什么）
+
+| 端点 | 调用方 | 鉴权 | 成功响应 | 失败形态 |
+| --- | --- | --- | --- | --- |
+| `GET /oauth/authorize` | 浏览器（RP 前端跳转） | AS 会话 Cookie | 302 → `redirect_uri?code=...&state=...` | 302 → 门户 UI / 内置表单 |
+| `POST /oauth/token` | RP 前端 / 服务端 | `client_id` + PKCE（公共客户端免密钥） | `{access_token,refresh_token,token_type,expires_in}` | `{error,error_description}`（RFC 6749） |
+| `POST /oauth/revoke` | RP 前端 | `client_id` | 200 空体 | `{error,...}` |
+| `GET /oauth/logout` | 浏览器 | AS 会话 | 302 → 登出回跳白名单 | 白名单外**拒绝跳转** |
+| `GET /oauth/userinfo` | RP 后端 | `Bearer` | `{sub,name,preferred_username,role,scopes}` | `401` |
+| `GET /.well-known/openid-configuration` | 浏览器 / 网关 | 无 | OIDC 发现文档 | — |
+| `GET /.well-known/jwks.json` | 网关 / YiBot | 无 | `{keys:[{kid,kty,n,e,alg,use}]}`（**只含公钥**） | — |
+| `POST /portal/login` | 门户 UI（Station 或 AS 内置表单） | 凭据 | 302 + `Set-Cookie: SESSION` | `{code:40105,msg,data,trace_id}` |
+| `GET /admin/**` | 管理台（Station） | `Bearer` + admin scope | `{code:0,msg,data,trace_id}` | `40301` 权限不足 / `40302` 须先改密 |
+
+**令牌声明**（access，RS256）：`sub`(=uid 字符串) · `uid` · `mobile` · `name` · `role` ·
+`must_change_pwd` · `scopes`(数组) · `type=access` · `scope`(空格分隔)。
+网关读 `sub/exp/scopes`；YiBot 复核读 `type/jti/uid/mobile/role`；前端读 `name/must_change_pwd` 做界面分流。
+
+**业务码**：`0` 成功 ｜ `40101` 未认证 ｜ `40105` 凭据错误（不区分账号存在性）｜
+`40106` 账号格式非法 ｜ `40301` 管理权限不足 ｜ `40302` 尚需修改初始口令 ｜ `50000` 系统错误。
+
+### 4.2 调用示例
+
+```bash
+# ① 门户登录（建立 AS 会话；Cookie 落网关同域）
+curl -i -c jar -X POST http://127.0.0.1:19080/portal/login \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode 'mobile=13800008888' --data-urlencode 'password=admin'
+
+# ② 授权（带会话 → 拿授权码）
+curl -i -b jar -c jar \
+  "http://127.0.0.1:19080/oauth/authorize?response_type=code&client_id=station\
+&redirect_uri=http%3A%2F%2Flocalhost%3A5174%2Fcallback&scope=openid&state=S\
+&code_challenge=CH&code_challenge_method=S256"
+
+# ③ 换令牌（公共客户端：只带 client_id + PKCE）
+curl -X POST http://127.0.0.1:19080/oauth/token \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode 'grant_type=authorization_code' --data-urlencode 'code=CODE' \
+  --data-urlencode 'code_verifier=VERIFIER' \
+  --data-urlencode 'redirect_uri=http://localhost:5174/callback' \
+  --data-urlencode 'client_id=station'
+
+# ④ 管理面（Bearer）
+curl -s http://127.0.0.1:19080/admin/user/page -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+
 ## 5. 测试
 
 测试基线：**158/158**（JUnit5 + 真实 MySQL/Redis 集成）。
@@ -313,35 +411,6 @@ export TEST_MYSQL_SCHEMA=user_test              # 可选：测试库名（默认
 > 本地开发库（:13306）由 `deploy/dev-mysql.sh` 管理，数据目录落在 `~/.local/uc-mysql`
 > ——**不要放 /tmp**（macOS 会清理 3 天未访问的 /tmp，开发库曾因此被静默删除）。
 
-### 4.1 登录账号与平台管理员
-
-| 账号 | 口令 | 说明 |
-|---|---|---|
-| `admin` | `admin` | **平台管理员**（种子内置，绑定 `admin` 角色 + 全部 admin scope）；**首登强制改密**（`must_change_pwd=1`），登录后直接被引导到改密页 |
-| 11 位手机号 | 自设 | 普通用户；**未注册的手机号登录即建户**（登录即注册） |
-
-账号口径：
-
-- **手机号**：自助注册（登录即注册）；
-- **系统账号**（如 `admin`）：**已登记**才可登录——未登记的非手机号账号返回 `40106 账号格式非法`
-  （不建垃圾账号）；
-- 首登强制改密由**服务端**兜底（`/admin/**` 写操作返回 `40302`），访问令牌另带
-  `must_change_pwd` 声明，前端据此**主动**跳改密页。
-
-访问令牌携带的声明（前端据此分流与展示）：
-
-| 声明 | 用途 |
-|---|---|
-| `uid` / `mobile` / `role` | 身份与角色 |
-| `name` | 展示「当前登录人」（管理台顶栏） |
-| `must_change_pwd` | 首登强制改密分流 |
-| `scopes` | 用户 RBAC 计算出的授权范围 |
-
-**测试库与联调库隔离**（design D30）：外部模式下测试一律落在**独立 schema**
-（默认 `<联调库>_test`，可用 `TEST_MYSQL_SCHEMA` 覆盖），由管理账号自动建库并授权。
-此前测试直接跑在联调库 `user` 上——Flyway 迁移 + 幂等种子会重写
-`sys_client.client_secret`、冲掉验收账号的角色绑定，表现为「昨天还能用的联调环境，
-今天令牌兑换报 `invalid_client`」。联调库不再被测试触碰。
 
 ## 6. 可观测
 
