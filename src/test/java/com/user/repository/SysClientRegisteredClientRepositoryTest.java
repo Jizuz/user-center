@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 
 import com.user.support.MySqlTestSupport;
@@ -64,6 +65,37 @@ class SysClientRegisteredClientRepositoryTest extends MySqlTestSupport {
         assertThat(client.getRedirectUris())
                 .containsExactly("http://localhost:5173/callback")
                 .doesNotContain("http://localhost:5173/*");
+    }
+
+    @Test
+    @DisplayName("公共客户端（client_secret 为空）：注册 NONE 认证方式（前端免密钥，配合 PKCE）")
+    void publicClientRegistersNoneAuthenticationMethod() {
+        insertClient("chatte", "[\"http://localhost:5173/callback\"]", 1, 1);
+
+        RegisteredClient client = repository.findByClientId("chatte");
+
+        assertThat(client.getClientSecret()).isNull();
+        assertThat(client.getClientAuthenticationMethods())
+                .as("公共客户端须支持 NONE（无密钥）认证")
+                .contains(ClientAuthenticationMethod.NONE);
+    }
+
+    @Test
+    @DisplayName("机密客户端（有密钥）：不得注册 NONE（否则密钥形同虚设，可无密钥认证）")
+    void confidentialClientMustNotRegisterNone() {
+        insertClient("svc", "[\"http://svc/callback\"]", 0, 1);
+        jdbcTemplate.update(
+                "UPDATE sys_client SET client_secret = ? WHERE client_id = 'svc'",
+                "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy");
+
+        RegisteredClient client = repository.findByClientId("svc");
+
+        assertThat(client.getClientSecret()).isNotNull();
+        assertThat(client.getClientAuthenticationMethods())
+                .as("机密客户端不得再接受 NONE——否则密钥可被完全绕过")
+                .doesNotContain(ClientAuthenticationMethod.NONE);
+        assertThat(client.getClientAuthenticationMethods())
+                .contains(ClientAuthenticationMethod.CLIENT_SECRET_POST);
     }
 
     @Test

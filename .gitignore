@@ -1,0 +1,22 @@
+# 构建产物
+target/
+
+# 本地环境变量（含密钥，禁止入库）
+.env
+.env.local
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# macOS
+.DS_Store
+/.mvn/
+
+# 部署脚本与文档入库（deploy/README.md、e2e 验收脚本、切换手册）
+# 仅排除本地密钥材料与本地产物：
+/deploy/keystore/
+*.p12
+*.jks
+*.keystore

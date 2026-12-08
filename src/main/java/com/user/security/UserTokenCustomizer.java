@@ -82,7 +82,11 @@ public class UserTokenCustomizer implements OAuth2TokenCustomizer<JwtEncodingCon
                 // 数值型 claim 会被 AS 的 Jackson 白名单拒绝（java.lang.Long 不在允许列表）
                 .claim("uid", String.valueOf(uid))
                 .claim("mobile", profile.mobile())
+                // 姓名：前端展示「当前登录人」（与管理面列表同一口径）
+                .claim("name", profile.name())
                 .claim("role", profile.role())
+                // 首登强制改密标记：前端据此强制跳改密页（服务端在管理写操作上兜底拦截）
+                .claim("must_change_pwd", profile.mustChangePwd())
                 .claim("scopes", scopes)
                 .claim("type", "access")
                 // 标准 scope 声明与 scopes claim 同源（design §4.3）

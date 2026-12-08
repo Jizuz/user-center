@@ -22,6 +22,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class UserAccountService {
 
+    /** 可自助注册的账号格式：11 位手机号。 */
+    private static final java.util.regex.Pattern MOBILE_PATTERN =
+            java.util.regex.Pattern.compile("^1\\d{10}$");
+
     /** 首要角色默认值（无绑定时的兜底）。 */
     private static final String DEFAULT_ROLE = "user";
 
@@ -90,6 +94,11 @@ public class UserAccountService {
      * @return 新建账号的身份
      */
     private AuthenticatedUser register(String mobile, String password) {
+        // 登录即注册**仅对手机号开放**——否则任意字符串都会成为新账号；
+        // 非手机号标识（如系统内置账号 admin）须已登记才能登录。
+        if (!MOBILE_PATTERN.matcher(mobile).matches()) {
+            throw new InvalidAccountException();
+        }
         String name = "用户" + mobile.substring(Math.max(0, mobile.length() - 4));
         jdbcTemplate.update(
                 "INSERT INTO sys_user (mobile, name, hash_pwd, disabled, must_change_pwd) "
@@ -126,7 +135,8 @@ public class UserAccountService {
      */
     public UserProfile profileOf(long uid) {
         List<java.util.Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT id, mobile, name FROM sys_user WHERE id = ? AND is_delete = 0", uid);
+                "SELECT id, mobile, name, must_change_pwd FROM sys_user "
+                        + "WHERE id = ? AND is_delete = 0", uid);
         if (rows.isEmpty()) {
             return null;
         }
@@ -135,7 +145,8 @@ public class UserAccountService {
                 ((Number) row.get("id")).longValue(),
                 (String) row.get("mobile"),
                 (String) row.get("name"),
-                primaryRole(uid));
+                primaryRole(uid),
+                ((Number) row.get("must_change_pwd")).intValue());
     }
 
     /**

@@ -14,11 +14,25 @@ public class BadCredentialsException extends RuntimeException {
     /** 统一提示语。 */
     public static final String MESSAGE = "手机号或密码错误";
 
+    /** 业务码。 */
+    private final int bizCode;
+
     /**
-     * 构造凭据错误异常。
+     * 构造凭据错误异常（凭据错误口径）。
      */
     public BadCredentialsException() {
-        super(MESSAGE);
+        this(BIZ_CODE, MESSAGE);
+    }
+
+    /**
+     * 构造门户登录失败异常（可指定业务码与提示语）。
+     *
+     * @param bizCode 业务码
+     * @param message 提示语
+     */
+    protected BadCredentialsException(int bizCode, String message) {
+        super(message);
+        this.bizCode = bizCode;
     }
 
     /**
@@ -27,6 +41,6 @@ public class BadCredentialsException extends RuntimeException {
      * @return 业务码
      */
     public int getBizCode() {
-        return BIZ_CODE;
+        return bizCode;
     }
 }

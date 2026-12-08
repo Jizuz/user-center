@@ -129,6 +129,14 @@ public class SeedService {
     }
 
     /**
+     * 公共客户端的密钥列取值（空串）。
+     *
+     * <p>SPA（Chatte / Station）是**公共客户端**：只凭 {@code client_id} + PKCE 认证，
+     * 没有也不需要密钥——密钥若下发到浏览器产物，任何人取到产物即可冒充客户端。
+     */
+    private static final String PUBLIC_CLIENT_SECRET = "";
+
+    /**
      * 写入 OIDC 客户端注册。
      */
     private void seedClients() {
@@ -194,22 +202,7 @@ public class SeedService {
                         + "post_logout_uris = VALUES(post_logout_uris), "
                         + "client_secret = VALUES(client_secret), "
                         + "require_pkce = VALUES(require_pkce), enabled = VALUES(enabled)",
-                clientId, name, redirectUris, postLogoutUris, clientSecretHash());
-    }
-
-    /**
-     * 客户端密钥的 bcrypt 哈希。
-     *
-     * <p>明文仅经环境变量投递给前端（{@code USER_CENTER_CLIENT_SECRET}），
-     * 库中只存哈希。
-     *
-     * @return bcrypt 哈希
-     */
-    private String clientSecretHash() {
-        String plain = System.getenv().getOrDefault("USER_CENTER_CLIENT_SECRET",
-                "user-center-dev-client-secret");
-        return new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(12)
-                .encode(plain);
+                clientId, name, redirectUris, postLogoutUris, PUBLIC_CLIENT_SECRET);
     }
 
     /**

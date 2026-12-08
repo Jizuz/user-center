@@ -229,6 +229,33 @@ class TokenCustomizerTest extends MySqlTestSupport {
     }
 
     @Test
+    @DisplayName("访问令牌携带首登强制改密标记（前端据此强制跳改密页）")
+    void accessTokenCarriesMustChangePasswordFlag() throws Exception {
+        JsonNode tokens = exchangeCode(issueCode("openid"));
+        SignedJWT jwt = SignedJWT.parse(tokens.get("access_token").asText());
+        JsonNode claims = objectMapper.readTree(jwt.getPayload().toString());
+
+        assertThat(claims.has("must_change_pwd"))
+                .as("首登强制改密标记须在令牌中（前端据此分流）")
+                .isTrue();
+        assertThat(claims.get("must_change_pwd").asInt())
+                .as("测试账号未设强制改密标记")
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("访问令牌携带姓名声明（前端展示当前登录人）")
+    void accessTokenCarriesDisplayName() throws Exception {
+        JsonNode tokens = exchangeCode(issueCode("openid"));
+        SignedJWT jwt = SignedJWT.parse(tokens.get("access_token").asText());
+        JsonNode claims = objectMapper.readTree(jwt.getPayload().toString());
+
+        assertThat(claims.get("name").asText())
+                .as("姓名声明供前端展示当前登录人")
+                .isNotBlank();
+    }
+
+    @Test
     @DisplayName("访问令牌 scopes 为数组，且等于用户 RBAC 计算结果")
     void accessTokenScopesComeFromRbac() throws Exception {
         JsonNode tokens = exchangeCode(issueCode("openid"));

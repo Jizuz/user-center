@@ -62,6 +62,8 @@ public class SecurityConfig {
             org.springframework.beans.factory.ObjectProvider<
                     com.user.security.testtoken.TestTokenAuthenticationProvider>
                     testTokenProvider,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${user-center.portal-ui-url:}") String portalUiUrl,
             com.nimbusds.jose.jwk.source.JWKSource<com.nimbusds.jose.proc.SecurityContext> jwkSource)
             throws Exception {
 
@@ -78,6 +80,16 @@ public class SecurityConfig {
                     // 测试专用 grant 也复用同一实例，避免两套签发口径
                     // 测试专用 grant（仅 test profile 存在这两个 bean——生产 profile
                     // 取不到，通道硬禁用；见 design D9）
+                    // 公共客户端续期：AS 1.3.2 内置 provider 对公共客户端强制要求
+                    // code_verifier（授权码流专用）→ 公共客户端无法续期。
+                    // 自定义 provider 只接管续期（凭 refresh_token 认证），
+                    // 授权码流仍走内置 provider 的完整 PKCE 校验。
+                    configurer.clientAuthentication(clientAuthentication ->
+                            clientAuthentication.authenticationConverter(
+                                    new com.user.security.PublicClientRefreshAuthenticationConverter())
+                            .authenticationProvider(
+                                    new com.user.security.PublicClientRefreshAuthenticationProvider(
+                                            registeredClientRepository)));
                     configurer.tokenEndpoint(tokenEndpoint -> {
                         com.user.security.testtoken.TestTokenAuthenticationConverter converter =
                                 testTokenConverter.getIfAvailable();
@@ -100,7 +112,7 @@ public class SecurityConfig {
                                             authorizationService, registeredClientRepository))));
                 })
                 .exceptionHandling(e -> e.authenticationEntryPoint(
-                        com.user.portal.LoginPortalEntryPoint.withDefaultCache()))
+                        com.user.portal.LoginPortalEntryPoint.withDefaultCache(portalUiUrl)))
                 // 令牌 / 吊销端点为非浏览器调用（SPA 后端通道），一律豁免 CSRF
                 .csrf(c -> c.ignoringRequestMatchers(TOKEN_ENDPOINT, REVOKE_ENDPOINT))
                 // 令牌 / 吊销 / 内省端点是**客户端认证**保护的 API，不要求用户会话——

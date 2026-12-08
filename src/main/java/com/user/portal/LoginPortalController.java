@@ -1,5 +1,6 @@
 package com.user.portal;
 
+import java.io.IOException;
 import java.util.List;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -40,6 +41,8 @@ public class LoginPortalController {
     private final SessionAuthenticationStrategy sessionAuthenticationStrategy;
     private final org.springframework.security.web.context.HttpSessionSecurityContextRepository
             securityContextRepository;
+    /** 门户 UI 地址（前端仓托管的登录页；空＝用 AS 内置门户）。 */
+    private final String portalUiUrl;
 
     /**
      * 构造门户控制器。
@@ -54,11 +57,14 @@ public class LoginPortalController {
             RequestCache requestCache,
             SessionAuthenticationStrategy sessionAuthenticationStrategy,
             org.springframework.security.web.context.HttpSessionSecurityContextRepository
-                    securityContextRepository) {
+                    securityContextRepository,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${user-center.portal-ui-url:}") String portalUiUrl) {
         this.accountService = accountService;
         this.requestCache = requestCache;
         this.sessionAuthenticationStrategy = sessionAuthenticationStrategy;
         this.securityContextRepository = securityContextRepository;
+        this.portalUiUrl = portalUiUrl;
     }
 
     /**
@@ -68,10 +74,65 @@ public class LoginPortalController {
      * @return 重定向目标
      */
     @GetMapping(LoginPortalEntryPoint.PORTAL_LOGIN_PATH)
-    public String portalPage(@RequestParam(value = "return", required = false) String returnUrl) {
-        return "redirect:" + (returnUrl != null && !returnUrl.isBlank()
-                ? returnUrl
-                : "/portal/login");
+    public void portalPage(@RequestParam(value = "return", required = false) String returnUrl,
+                           HttpServletRequest request,
+                           HttpServletResponse response) throws IOException {
+        // 已登录 → 续签：跳回挂起的授权请求（仅同源，防开放重定向）
+        if (isAuthenticated()) {
+            String target = PortalTarget.sameOriginOrNull(returnUrl, request);
+            response.sendRedirect(target != null ? target : "/");
+            return;
+        }
+        // 未登录 + 门户 UI 外置 → 引导到前端仓托管的登录页
+        if (this.portalUiUrl != null && !this.portalUiUrl.isBlank()) {
+            response.sendRedirect(PortalTarget.appendReturn(this.portalUiUrl, returnUrl));
+            return;
+        }
+        // 未登录 + 未配置门户 UI → 输出内置登录表单（AS 自带入口，
+        // 不把浏览器打回授权端点——那会形成「授权 → 门户 → 授权」重定向环）
+        response.setStatus(HttpServletResponse.SC_OK);
+        response.setContentType("text/html;charset=UTF-8");
+        response.getWriter().write(loginFormHtml(returnUrl));
+    }
+
+    /**
+     * 是否已认证（排除匿名认证）。
+     *
+     * @return 已登录返回 {@code true}
+     */
+    private boolean isAuthenticated() {
+        org.springframework.security.core.Authentication auth =
+                org.springframework.security.core.context.SecurityContextHolder
+                        .getContext().getAuthentication();
+        return auth != null && auth.isAuthenticated()
+                && !(auth instanceof org.springframework.security.authentication
+                        .AnonymousAuthenticationToken);
+    }
+
+    /**
+     * 内置登录表单（门户 UI 未外置时的兜底）。
+     *
+     * @param returnUrl 待续地址（回填为隐藏域）
+     * @return HTML 文本
+     */
+    private String loginFormHtml(String returnUrl) {
+        String escaped = PortalTarget.escapeHtml(returnUrl);
+        return """
+                <!doctype html>
+                <html lang="zh-CN">
+                <head><meta charset="utf-8"><title>平台用户中心 · 登录</title></head>
+                <body>
+                <h1>平台用户中心</h1>
+                <form method="post" action="/portal/login">
+                  <input type="hidden" name="return" value="%s">
+                  <label>手机号<input name="mobile" inputmode="numeric" autocomplete="username"></label>
+                  <label>口令<input type="password" name="password" autocomplete="current-password"></label>
+                  <button type="submit">登录</button>
+                </form>
+                <p>未注册的手机号将自动建户（登录即注册）。</p>
+                </body>
+                </html>
+                """.formatted(escaped);
     }
 
     /**
@@ -89,6 +150,7 @@ public class LoginPortalController {
     @PostMapping(LoginPortalEntryPoint.PORTAL_LOGIN_PATH)
     public Object login(@RequestParam("mobile") String mobile,
                         @RequestParam("password") String password,
+                        @RequestParam(value = "return", required = false) String returnUrl,
                         HttpServletRequest request,
                         HttpServletResponse response) throws Exception {
         AuthenticatedUser user;
@@ -127,7 +189,9 @@ public class LoginPortalController {
                 return null;
             }
         }
-        response.sendRedirect("/");
+        // 无挂起授权请求：按回跳地址（仅同源）回跳，否则回门户入口
+        String target = PortalTarget.sameOriginOrNull(returnUrl, request);
+        response.sendRedirect(target != null ? target : LoginPortalEntryPoint.PORTAL_LOGIN_PATH);
         return null;
     }
 }

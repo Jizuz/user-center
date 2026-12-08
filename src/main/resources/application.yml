@@ -55,13 +55,8 @@ spring:
     oauth2:
       authorizationserver:
         issuer: ${USER_CENTER_ISSUER:http://127.0.0.1:18090}
-        jwks:
-          # 双 kid 轮换：新钥签发、旧钥验签并存
-          key-pair:
-            auto-generate-key-pair: true
-            key-store: ${USER_CENTER_KEYSTORE:}
-            key-alias: user-center-signing
-            key-password: ${USER_CENTER_KEY_PASSWORD:}
+        # 注：签名密钥由本仓的 SigningKeyManager 持有（见 user-center.keystore），
+        # Spring Boot 自带的 jwks.key-pair 配置在此**不生效**（自定义 JWKSource 优先）。
 
 # ============================================================
 # 可观测（新建即带，见 design/全链路埋点指标监控技改.md §6.3）
@@ -69,6 +64,20 @@ spring:
 # ---- 迁移账号（一次性数据迁移用；可跨库读剥离方 chatte 库）----
 #   应用运行账号仍只有 user.* 权限；迁移账号仅供迁移脚本使用，迁移完成后即吊销
 user-center:
+  # 门户 UI 外置地址（前端仓托管的登录页，如 Station 的 /login）——
+  # 未配置时 AS 用内置登录表单兜底（门户入口仍是唯一入口）
+  portal-ui-url: ${USER_CENTER_PORTAL_UI_URL:}
+  # ---- 固定签名密钥库（design D31）----
+  # 路径为空 = 开发期自动生成（每次启动新 kid，重启会让网关 JWKS 缓存失效）；
+  # 生产必须挂载固定密钥库：kid 由密钥材料派生，重启不变、多实例一致。
+  # 生成：keytool -genkeypair -alias user-center-signing -keyalg RSA -keysize 2048 \
+  #   -sigalg SHA256withRSA -dname "CN=user-center-signing, OU=user-center, O=dubhe" \
+  #   -keystore signing.p12 -storetype PKCS12 -storepass <口令> -keypass <口令> -validity 3650
+  keystore:
+    path: ${USER_CENTER_KEYSTORE:}
+    password: ${USER_CENTER_KEYSTORE_PASSWORD:}
+    alias: ${USER_CENTER_KEY_ALIAS:user-center-signing}
+    key-password: ${USER_CENTER_KEY_PASSWORD:}
   migration:
     url: ${USER_CENTER_MIGRATION_URL:}
     user: ${USER_CENTER_MIGRATION_USER:}

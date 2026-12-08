@@ -171,6 +171,70 @@ class LoginPortalControllerTest extends MySqlTestSupport {
     }
 
     @Test
+    @DisplayName("门户入口：已登录且同源 return 时返回真正的 302")
+    void portalEntryReturnsRealRedirect() throws Exception {
+        Cookie session = sessionCookie(authorize(null));
+        var login = mockMvc.perform(post("/portal/login")
+                        .param("mobile", "13800001234")
+                        .param("password", "pass1234")
+                        .cookie(session))
+                .andReturn();
+
+        // 防会话固定：登录后会话 id 变更，须用新 Cookie
+        Cookie afterLogin = sessionCookie(login);
+        var result = mockMvc.perform(get("/portal/login")
+                        .queryParam("return", "http://localhost" + AUTHORIZE_PATH)
+                        .cookie(afterLogin))
+                .andReturn();
+
+        assertThat(result.getResponse().getStatus())
+                .as("门户入口须是 302 重定向，而不是 200 + 文本")
+                .isEqualTo(302);
+        assertThat(result.getResponse().getHeader("Location"))
+                .as("同源回跳地址须被续签")
+                .contains(AUTHORIZE_PATH);
+        assertThat(result.getResponse().getContentAsString())
+                .as("响应体不得再出现 redirect: 字面量")
+                .doesNotContain("redirect:");
+    }
+
+    @Test
+    @DisplayName("门户入口：未登录时输出登录表单（不把浏览器打回授权端点形成重定向环）")
+    void portalEntryServesLoginFormWhenUnauthenticated() throws Exception {
+        var result = mockMvc.perform(get("/portal/login")
+                        .queryParam("return", "http://localhost/oauth/authorize"))
+                .andReturn();
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(200);
+        assertThat(result.getResponse().getContentType()).contains("text/html");
+        assertThat(result.getResponse().getContentAsString())
+                .as("须渲染可提交到 /portal/login 的登录表单")
+                .contains("/portal/login");
+    }
+
+    @Test
+    @DisplayName("门户入口：跨站 return 被拒（防开放重定向）")
+    void portalEntryRejectsOffsiteReturn() throws Exception {
+        Cookie session = sessionCookie(authorize(null));
+        var login = mockMvc.perform(post("/portal/login")
+                        .param("mobile", "13800001234")
+                        .param("password", "pass1234")
+                        .cookie(session))
+                .andReturn();
+
+        Cookie afterLogin = sessionCookie(login);
+        var result = mockMvc.perform(get("/portal/login")
+                        .queryParam("return", "https://evil.example.com/steal")
+                        .cookie(afterLogin))
+                .andReturn();
+
+        String location = result.getResponse().getHeader("Location");
+        assertThat(location == null || !location.contains("evil.example.com"))
+                .as("不得跳转到站外地址，实际 Location=%s", location)
+                .isTrue();
+    }
+
+    @Test
     @DisplayName("门户登录失败：返回统一业务码 40105 与统一提示")
     void loginFailureReturnsUnifiedBizCode() throws Exception {
         accountService().authenticateOrRegister("13800001234", "pass1234");

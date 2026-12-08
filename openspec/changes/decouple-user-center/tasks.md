@@ -141,6 +141,58 @@
 - [x] 14.4 验收 A11（chatte 库无 `user` 表、user 库七表 + 种子、账号库级隔离、uid 连续性）：并验证：迁移验收脚本通过
 - [x] 14.5 回归三仓既有测试套件全绿（YiBot pytest / DubheHub mvnw + lua tests）与 README 测试基线按新口径更新，并验证：三套件全绿且基线数字与实际用例数一致
 
+## 15. Station 启动收尾（跨仓，2026-12-08 联调发现并修复）
+
+- [x] 15.1 `[DubheHub]` **【红】** 补生产路由契约测试：CORS 默认白名单须同时放行 Station(:5174) 与 Chatte(:5173)；运行确认失败原因正确（131 passed / 1 failed）
+- [x] 15.2 `[DubheHub]` 扩展 `deploy/register_prod_routes.sh` 的 `CORS_ALLOW_ORIGINS` 默认值（含 5174）并重新注册路由（R20–R30，`PHASE=switch`），使 15.1 转绿（132 passed）；并验证：`/admin/*` 预检对 `http://localhost:5174` 返回 `Access-Control-Allow-Origin`
+- [x] 15.3 `[Station]` **【红】** 编写 OIDC RP 测试：PKCE 参数对（`code_challenge = base64url(SHA-256(code_verifier))`）、授权地址参数、`state` 不匹配拒绝且**不发起兑换**、令牌兑换/续期/登出的落地与清理；运行确认失败原因正确（3 个测试文件加载失败）
+- [x] 15.4 `[Station]` 实现 RP 闭环使 15.3 转绿：`oidc.ts`（PKCE/state/授权地址/回调校验）、`tokenStore.ts`（access 驻会话存储 / refresh 持久化）、`auth.ts`（发起/兑换/续期/登出）、`/callback` 页、会话守卫接令牌、管理台登出入口；并验证：门户提交 → `/oauth/authorize` → 回跳 `/callback` → 换令牌 → 管理台可用
+- [x] 15.5 `[Station]` 开发期同源代理（`/gw` 前缀剥离转发，见 design D27），避免 SPA 路由 `/admin` 与接口前缀撞名导致整页 404；并验证：`/admin` 返回 SPA、`/gw/admin/user/page` 透传网关
+- [x] 15.6 `[Station]` 修正客户端列表契约（`/admin/client/page` 返回**列表**而非分页对象）与类型，使「客户端」页签不再崩溃；并验证：用户/角色/scope/客户端/审计五个页签均正常渲染，控制台无错误
+- [x] 15.7 回归：Station `vitest` 31/31、`npm run build` 通过；DubheHub 数据面 `lua tests/run.lua` 132/132；user-center e2e 验收脚本 14/14（以 `station` 客户端身份，secret 取库中登记值）
+
+## 16. 风险收口（跨仓，2026-12-08 修复启动联调暴露的遗留风险）
+
+- [x] 16.1 `[user-center]` **【红】** 补测试库隔离用例：测试 schema 须与联调 schema 分离、连接串指向测试 schema、跨库连接串按 schema 名生成；运行确认失败原因正确（编译失败：API 不存在）
+- [x] 16.2 `[user-center]` 改造 `MySqlTestSupport`：测试 schema 默认 `<联调库>_test`（可由 `TEST_MYSQL_SCHEMA` 覆盖）、管理账号自动建库并授权、跨库连接串不再硬编码库名；并验证：全量测试后联调库逐字节未变（快照比对）
+- [x] 16.3 `[user-center]` **【红】** 补门户入口用例：`GET /portal/login` 须是真正的 302（不再是 200 + `redirect:` 字面量）、未登录输出登录表单（不打回授权端点形成重定向环）、跨站 `return` 被拒（防开放重定向）、配置门户 UI 后引导至前端登录页；运行确认失败原因正确（3 项失败）
+- [x] 16.4 `[user-center]` 实现门户入口修复使 16.3 转绿：`LoginPortalEntryPoint` 支持外置门户 UI、`LoginPortalController` 输出真 302 / 内置登录表单、新增 `PortalTarget`（回跳地址同源校验）、新增 `user-center.portal-ui-url` 配置；并验证：`LoginPortalControllerTest` + `LoginPortalUiUrlTest` 全绿
+- [x] 16.5 `[user-center]` **【红】** 补公共客户端用例：机密客户端**不得**注册 `NONE`（否则密钥可被绕过）、种子把 SPA 客户端登记为公共客户端（`client_secret` 为空）；运行确认失败原因正确（2 项失败）
+- [x] 16.6 `[user-center]` 实现公共客户端改造使 16.5 转绿：客户端仓储按密钥有无分别注册认证方式、种子不再下发密钥；并验证：`SysClientRegisteredClientRepositoryTest` + `SeedServiceTest` 全绿
+- [x] 16.7 `[user-center]` **【红】** 补公共客户端续期用例：授权码兑换与**续期**都只凭 `client_id`（不投递 `client_secret`）；运行确认失败原因正确（兑换通过、续期 400 `invalid_client`）
+- [x] 16.8 `[user-center]` 实现公共客户端续期（design D29）：新增自定义客户端认证转换器 + provider，只接管续期（凭 `refresh_token` 认证），授权码流仍走内置 PKCE 校验；并验证：`PublicClientFlowTest` 2/2 绿
+- [x] 16.9 `[Station]` / `[Chatte]` 前端去掉客户端密钥：令牌端点不再投递 `client_secret`、配置项与 `.env` 同步删除；并验证：单测断言请求体不含 `client_secret`，Station 32/32、Chatte 14/14
+- [x] 16.10 `[user-center]` e2e 脚本改公共客户端流（`CLIENT_SECRET` 可选）；并验证：以 `station` 公共客户端跑通 14/14（含网关 RS256 验签与管理面）
+- [x] 16.11 浏览器实测：Station 管理台以公共客户端登录成功（授权码 → 回调 → 换令牌 → 管理台），控制台无错误
+
+## 17. 固定签名密钥库（跨仓，2026-12-08）
+
+- [x] 17.1 `[user-center]` **【红】** 补密钥库用例：同一密钥库两次加载 kid 相同、不同密钥 kid 不同、其余别名作为历史公钥一并发布、未配置密钥库仍随机生成；运行确认失败原因正确（编译失败：构造器不存在）
+- [x] 17.2 `[user-center]` 实现 `SigningKeyManager` 密钥库加载（PKCS12 / JKS）、kid 由 RFC 7638 指纹派生、多别名发布、密钥库模式禁止运行时轮换（明确报错并给出轮换流程）；并验证：`SigningKeyManagerKeystoreTest` 4/4 绿
+- [x] 17.3 `[user-center]` 装配配置：`user-center.keystore.{path,password,alias,key-password}`；移除**从未生效**的 Spring Boot `jwks.key-pair` 配置并加注说明；并验证：实机两次重启 JWKS `kid` 一致（`vMKOlTHMHvSEg7HS7UJPnCnGwDcr0gUlshQ07fXFJ1c`）
+- [x] 17.4 `[user-center]` README 补固定密钥库小节（生成命令、启动注入、轮换流程）；并验证：e2e 14/14（网关 JWKS 缓存清空后验签通过）
+- [x] 17.5 `[user-center]` 测试环境关闭 Nacos 发现（surefire 设 `spring.cloud.nacos.discovery.enabled=false`）：发现客户端初始化会做主机名反查（DNS），无 DNS 环境阻塞数分钟；并验证：全量 154/154 绿、测试耗时显著下降
+
+## 18. 平台管理员登录闭环（跨仓，2026-12-08）
+
+- [x] 18.1 `[user-center]` **【红】** 补账号口径用例：非手机号未登记账号须被拒（`40106`）且不建户；已登记系统账号（`admin`）可用非手机号账号名登录；运行确认失败原因正确（1 项失败）
+- [x] 18.2 `[user-center]` 实现：登录即注册收敛到手机号；新增 `InvalidAccountException`（40106，与凭据错误 40105 区分）；并验证：`UserAccountServiceTest` 12/12 绿
+- [x] 18.3 `[user-center]` **【红】** 补令牌声明用例：访问令牌须携带 `must_change_pwd`；运行确认失败原因正确（1 项失败）
+- [x] 18.4 `[user-center]` 实现：`UserProfile` 带出改密标记 → 令牌定制器注入 `must_change_pwd`；并验证：`TokenCustomizerTest` 8/8 绿
+- [x] 18.5 `[Station]` 登录校验放宽为「账号非空」（`isValidMobile` → `isValidAccount`），文案改为「手机号 / 账号」；并验证：门户单测绿
+- [x] 18.6 `[Station]` **【红】** 补令牌解析用例：`must_change_pwd=1` → 须改密；0/无标记/非法令牌 → 正常；运行确认失败原因正确（模块不存在）
+- [x] 18.7 `[Station]` 实现 `auth/token.ts` 解析令牌载荷并接入 `probeSession`（首登强制改密主动分流）；并验证：Station 44/44 绿
+- [x] 18.8 浏览器实测：平台管理员 `admin/admin` 登录成功并被引导至「修改初始口令」页；普通账号登录后直接进管理台
+
+## 19. 界面展示当前登录人（跨仓，2026-12-09）
+
+- [x] 19.1 `[user-center]` **【红】** 补令牌声明用例：访问令牌须携带 `name`（前端展示当前登录人）；运行确认失败原因正确（1 项失败）
+- [x] 19.2 `[user-center]` 实现：令牌定制器注入 `name` 声明；并验证：`TokenCustomizerTest` 9/9 绿
+- [x] 19.3 `[Station]` **【红】** 补身份解析用例：读出姓名 / 账号 / 角色；缺姓名降级为账号；无令牌或非法令牌 → 无登录人；运行确认失败原因正确（3 项失败）
+- [x] 19.4 `[Station]` 实现 `parseIdentity` 并在管理台顶栏展示登录人（头像 + 姓名 + 账号 + 角色徽标）；并验证：Station 47/47 绿
+- [x] 19.5 浏览器实测：登录后顶栏显示「用 用户8888 13800008888 admin」，控制台无错误
+- [x] 19.6 运维：本地开发库（:13306）数据目录迁出 `/tmp`（macOS 会清理 3 天未访问的 /tmp ——开发库曾被静默删除），落到 `~/.local/uc-mysql`；新增 `deploy/dev-mysql.sh`（init / start / accounts / status）并写入 deploy/README
+
 ## Workflow follow-up
 
 - 评审通过后归档本变更（`openspec archive decouple-user-center`）。

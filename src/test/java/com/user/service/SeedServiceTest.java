@@ -50,6 +50,21 @@ class SeedServiceTest extends MySqlTestSupport {
     }
 
     @Test
+    @DisplayName("种子把 SPA 客户端登记为公共客户端（client_secret 空——密钥不进前端产物）")
+    void seededSpaClientsArePublic() {
+        seedService.seed();
+
+        List<String> secrets = jdbcTemplate.queryForList(
+                "SELECT client_secret FROM sys_client WHERE client_id IN ('chatte','station')",
+                String.class);
+
+        assertThat(secrets)
+                .as("前端仓托管的 SPA 客户端一律公共客户端（密钥不得下发到浏览器）")
+                .hasSize(2)
+                .allMatch(secret -> secret == null || secret.isEmpty());
+    }
+
+    @Test
     @DisplayName("普通用户角色的 scope 与现状 build_user_scopes() 基线逐项一致")
     void userRoleScopeMatchesCurrentBaseline() {
         seedService.seed();

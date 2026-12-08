@@ -120,6 +120,17 @@
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
       </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <systemPropertyVariables>
+            <!-- 测试不连 Nacos：发现客户端初始化会做主机名反查（DNS），
+                 无 DNS 的环境里会阻塞数分钟；测试只需本地 MySQL/Redis。 -->
+            <spring.cloud.nacos.discovery.enabled>false</spring.cloud.nacos.discovery.enabled>
+          </systemPropertyVariables>
+        </configuration>
+      </plugin>
     </plugins>
   </build>
 

@@ -116,12 +116,7 @@ public class SysClientRegisteredClientRepository implements RegisteredClientRepo
 
         RegisteredClient.Builder builder = RegisteredClient.withId(rs.getString("id"))
                 .clientId(rs.getString("client_id"))
-                // 机密客户端同时支持两种密钥传递方式：请求头 Basic 与表单 Post
-                // （前端走表单，服务端走 Basic）——注册方式须覆盖调用方的实际用法
-                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
-                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
-                .clientAuthenticationMethod(ClientAuthenticationMethod.NONE)
-                // 机密客户端的密钥以 bcrypt 哈希入库（明文仅经环境变量投递给前端）
+                // 机密客户端的密钥以 bcrypt 哈希入库；公共客户端无密钥
                 .clientSecret(confidential ? clientSecret : null)
                 .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
                 .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
@@ -140,8 +135,15 @@ public class SysClientRegisteredClientRepository implements RegisteredClientRepo
                         .refreshTokenTimeToLive(Duration.ofDays(rs.getInt("refresh_token_ttl_days")))
                         .build());
 
+        // 客户端认证方式：
+        // - 机密客户端：Basic（请求头）与 Post（表单）两种密钥传递方式；
+        //   **不得**注册 NONE——否则密钥可被完全绕过（形同虚设）；
+        // - 公共客户端（无密钥）：仅 NONE，配合 PKCE 兜底。
         if (confidential) {
-            builder.clientSecret(clientSecret);
+            builder.clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC);
+            builder.clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST);
+        } else {
+            builder.clientAuthenticationMethod(ClientAuthenticationMethod.NONE);
         }
         return builder.build();
     }

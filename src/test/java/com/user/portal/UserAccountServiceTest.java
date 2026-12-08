@@ -2,6 +2,7 @@ package com.user.portal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -71,6 +72,33 @@ class UserAccountServiceTest extends MySqlTestSupport {
                 "SELECT hash_pwd FROM sys_user WHERE mobile = '13800001234'", String.class);
 
         assertThat(hash).isNotEqualTo("pass1234").startsWith("$2");
+    }
+
+    @Test
+    @DisplayName("非手机号账号且未注册：拒绝建户（40106），不产生垃圾账号")
+    void unregisteredNonMobileAccountIsRejected() {
+        var thrown = catchThrowable(
+                () -> accountService.authenticateOrRegister("admin2", "pass1234"));
+
+        assertThat(thrown).isInstanceOf(BadCredentialsException.class);
+        assertThat(((BadCredentialsException) thrown).getBizCode())
+                .as("账号格式非法须与凭据错误区分（40106）")
+                .isEqualTo(40106);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE mobile = 'admin2'", Integer.class))
+                .as("非法账号不得建户")
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("已存在的系统账号（admin）可用非手机号账号名登录")
+    void existingSystemAccountLogsInWithNonMobileName() {
+        seedService.seed();
+
+        var user = accountService.authenticateOrRegister("admin", "admin");
+
+        assertThat(user.mobile()).isEqualTo("admin");
+        assertThat(user.role()).isEqualTo("admin");
     }
 
     @Test

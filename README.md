@@ -30,7 +30,7 @@ Spring Data JPA（MySQL `user` 库，Flyway 幂等迁移）· Spring Session Red
 | 1 | 签发权威唯一 | 用户令牌 RS256：私钥只在本服务，网关 / YiBot 凭 JWKS 公钥离线验签；服务身份令牌（HS256）由网关控制面另签——**两个签发权威不合并、不混用算法** |
 | 2 | 全量 OIDC 协议化 | 授权码 + PKCE S256 强制（公开客户端免 secret）；前端不收集密码；一次性数据迁移完成后旧登录链路整体拆除，不做双轨 |
 | 3 | 登录即注册 | 门户唯一登录入口，新用户首次登录即建档，无独立注册流（医疗问诊平台无自注册诉求） |
-| 4 | JWKS 双 `kid` 轮换 | 新钥签发、旧钥验签并存，轮换零停机；生产密钥库经环境变量挂载，未配置时本地自动生成（仅开发用，重启 `kid` 变化） |
+| 4 | JWKS 双 `kid` 轮换 | 新钥签发、旧钥验签并存，轮换零停机；生产用**固定密钥库**（`kid` 由密钥材料派生，重启不变、多实例一致），未配置时本地自动生成（仅开发用，重启 `kid` 变化） |
 | 5 | refresh 原子轮换 | Redis **GETDEL** 原子取出即失效（一次一用，天然防重放）；未命中=单飞过期（40104）；吊销即时性由 deny 黑名单 TTL + YiBot 复核层兜底 |
 | 6 | RBAC scope 模板 | scope 形如 `{domain}:{resource_id}:{action}`，模板中 `{uid}` 按持有人插值；scopes 来自**用户授权**而非 client 请求（防提权） |
 | 7 | 会话可反查 | Spring Session Redis **indexed** 仓储（Boot 3.3 默认是无索引的）——按主体名反查会话，强制下线销毁登录会话、`id_token` 的 `sid` claim 均依赖它 |
@@ -149,8 +149,12 @@ oauth2_authorization → 审计高风险标记）；Redis 键空间：
 | `REDIS_HOST` / `REDIS_PORT` / `REDIS_DB` | 生产必填 | `127.0.0.1` / `6379` / `0` | 会话与令牌状态 |
 | `REDIS_PASSWORD` | 视环境 | 空 | |
 | `USER_CENTER_ISSUER` | 生产必填 | `http://127.0.0.1:18090` | OIDC issuer，**须与网关对外域名一致**（签出的令牌 iss 与发现文档都取它） |
-| `USER_CENTER_KEYSTORE` / `USER_CENTER_KEY_PASSWORD` | 生产必填 | 空 | RS256 密钥库（挂载，不得落文件）；未配置本地自动生成密钥对（仅开发，重启后 `kid` 变化） |
+| `USER_CENTER_KEYSTORE` | 生产必填 | 空 | RS256 **固定密钥库**文件路径（挂载，不得落文件）；为空＝开发期自动生成（每次启动新 `kid`） |
+| `USER_CENTER_KEYSTORE_PASSWORD` | 生产必填 | 空 | 密钥库口令 |
+| `USER_CENTER_KEY_ALIAS` | 可选 | `user-center-signing` | 签发用别名；密钥库内**其余别名**作为历史公钥一并发布（旧令牌验签用） |
+| `USER_CENTER_KEY_PASSWORD` | 可选 | 同库口令 | 密钥口令 |
 | `USER_CENTER_MIGRATION_URL` / `_USER` / `_PASSWORD` | 仅迁移期 | 空 | 一次性数据迁移账号（可跨库读剥离方 `chatte` 库，**迁移完成即吊销**） |
+| `USER_CENTER_PORTAL_UI_URL` | 可选 | 空 | 门户 UI 外置地址（前端仓托管的登录页，如 Station 的 `/login`）；未配置时 AS 用内置登录表单兜底 |
 | `SW_COLLECTOR_ADDR` | 可选 | 空 | 配置即挂 SW java-agent |
 | `SW_AGENT_PATH` | 可选 | `/opt/skywalking/agent/skywalking-agent.jar` | agent jar 路径 |
 
@@ -240,9 +244,47 @@ java -javaagent:${SW_AGENT_PATH} \
 > 协议端点返回**标准格式**（不套业务响应包装）；`/admin/**` 管理接口沿用
 > `{code, msg, data, trace_id}` 业务包装。
 
+### 3.3 固定签名密钥库（RS256）
+
+签名私钥由本仓 `SigningKeyManager` 持有（**不是** Spring Boot 的 `jwks.key-pair`——
+自定义 `JWKSource` 优先，application.yml 中已注明其配置不生效）。
+
+配置密钥库后：
+
+- **kid 由密钥材料派生**（RFC 7638 指纹）→ **重启不变、多实例一致**；
+  网关 JWKS 缓存（300s）不再因用户中心重启而失效（旧令牌照常验签）；
+- 密钥库内**其余别名**作为历史公钥一并发布 → 轮换跨重启不丢。
+
+生成（每个环境一份，**不得入库**）：
+
+```bash
+keytool -genkeypair -alias user-center-signing -keyalg RSA -keysize 2048 \
+  -sigalg SHA256withRSA -dname "CN=user-center-signing, OU=user-center, O=dubhe" \
+  -keystore deploy/keystore/user-center-signing.p12 -storetype PKCS12 \
+  -storepass <库口令> -keypass <密钥口令> -validity 3650
+```
+
+启动注入（**生产用绝对路径**挂载密钥库；本地开发可用仓库内相对路径）：
+
+```bash
+# 生产：密钥库由运维挂载到容器内（只读），口令经环境变量注入
+export USER_CENTER_KEYSTORE=/opt/user-center/keystore/signing.p12
+export USER_CENTER_KEYSTORE_PASSWORD=<库口令>
+export USER_CENTER_KEY_ALIAS=user-center-signing
+export USER_CENTER_KEY_PASSWORD=<密钥口令>
+```
+
+> 密钥库文件**不得入库**（`.gitignore` 已排除 `deploy/keystore/` 与 `*.p12` / `*.jks`）；
+> 每个环境一份，口令不得复用。
+
+**轮换**：密钥库模式下不支持运行时换钥（`rotate()` 明确拒绝——运行时换出的随机密钥
+重启即丢）。轮换流程：① 在密钥库中新增别名（如 `user-center-signing-prev`）；
+② 改 `USER_CENTER_KEY_ALIAS` 指向新别名并重启 → 新钥签发、旧别名自动作为历史公钥发布；
+③ 待旧令牌全部过期后移除旧别名。
+
 ## 5. 测试
 
-测试基线：**128/128**（JUnit5 + 真实 MySQL/Redis 集成）。
+测试基线：**158/158**（JUnit5 + 真实 MySQL/Redis 集成）。
 
 集成测试跑**真实 MySQL**（迁移脚本、唯一索引 / JSON 列、账号库级权限都必须跑在真库上）。
 两种方式：
@@ -252,6 +294,9 @@ java -javaagent:${SW_AGENT_PATH} \
 | 外部 MySQL | 本机或 CI 已备好 MySQL | 设 `TEST_MYSQL_*` 环境变量后 `./mvnw test` |
 | Testcontainers | 可访问 Docker socket | 直接 `./mvnw test`（自动拉起 `mysql:8.0`） |
 
+> 测试**不连 Nacos**（surefire 已设 `spring.cloud.nacos.discovery.enabled=false`）：
+> 发现客户端初始化会做主机名反查，无 DNS 的环境里会阻塞数分钟。测试只需本地 MySQL/Redis。
+
 外部 MySQL 方式的环境变量：
 
 ```bash
@@ -260,9 +305,43 @@ export TEST_MYSQL_USER=dubhe_user_center        # 应用账号：仅 user.*
 export TEST_MYSQL_PASSWORD=...
 export TEST_MYSQL_ADMIN_USER=uc_admin           # 管理账号：建库 / 授权 / 造源表
 export TEST_MYSQL_ADMIN_PASSWORD=...
+export TEST_MYSQL_SCHEMA=user_test              # 可选：测试库名（默认 <联调库>_test）
 ```
 
 > 账号隔离本身是被测项：应用账号对 `chatte` 库**无任何权限**，跨库直连须被拒。
+
+> 本地开发库（:13306）由 `deploy/dev-mysql.sh` 管理，数据目录落在 `~/.local/uc-mysql`
+> ——**不要放 /tmp**（macOS 会清理 3 天未访问的 /tmp，开发库曾因此被静默删除）。
+
+### 4.1 登录账号与平台管理员
+
+| 账号 | 口令 | 说明 |
+|---|---|---|
+| `admin` | `admin` | **平台管理员**（种子内置，绑定 `admin` 角色 + 全部 admin scope）；**首登强制改密**（`must_change_pwd=1`），登录后直接被引导到改密页 |
+| 11 位手机号 | 自设 | 普通用户；**未注册的手机号登录即建户**（登录即注册） |
+
+账号口径：
+
+- **手机号**：自助注册（登录即注册）；
+- **系统账号**（如 `admin`）：**已登记**才可登录——未登记的非手机号账号返回 `40106 账号格式非法`
+  （不建垃圾账号）；
+- 首登强制改密由**服务端**兜底（`/admin/**` 写操作返回 `40302`），访问令牌另带
+  `must_change_pwd` 声明，前端据此**主动**跳改密页。
+
+访问令牌携带的声明（前端据此分流与展示）：
+
+| 声明 | 用途 |
+|---|---|
+| `uid` / `mobile` / `role` | 身份与角色 |
+| `name` | 展示「当前登录人」（管理台顶栏） |
+| `must_change_pwd` | 首登强制改密分流 |
+| `scopes` | 用户 RBAC 计算出的授权范围 |
+
+**测试库与联调库隔离**（design D30）：外部模式下测试一律落在**独立 schema**
+（默认 `<联调库>_test`，可用 `TEST_MYSQL_SCHEMA` 覆盖），由管理账号自动建库并授权。
+此前测试直接跑在联调库 `user` 上——Flyway 迁移 + 幂等种子会重写
+`sys_client.client_secret`、冲掉验收账号的角色绑定，表现为「昨天还能用的联调环境，
+今天令牌兑换报 `invalid_client`」。联调库不再被测试触碰。
 
 ## 6. 可观测
 

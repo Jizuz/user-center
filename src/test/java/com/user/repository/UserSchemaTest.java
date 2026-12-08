@@ -19,6 +19,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.user.support.MySqlTestSupport;
+import static com.user.support.MySqlTestSupport.jdbcUrlForSchema;
 
 /**
  * user 库 schema 与账号隔离测试（task 2.1）。
@@ -130,7 +131,7 @@ class UserSchemaTest extends MySqlTestSupport {
         }
 
         // 且实际连上去也须被拒
-        String chatteUrl = jdbcUrl().replace("/user?", "/chatte?");
+        String chatteUrl = jdbcUrlForSchema("chatte");
         assertThatThrownBy(() -> {
             try (Connection conn = DriverManager.getConnection(
                     chatteUrl, appUser(), appPassword());
